@@ -37,9 +37,17 @@
       border-radius: 8px; padding: 8px 14px; font-size: 0.9rem;
     }
     .btn-primary { background: var(--primary); color: #fff; border-color: var(--primary); }
-    .btn-print { background: #fff; }
+    .btn-danger { color: #d33; }
 
     .wrap { max-width: 1100px; margin: 0 auto; padding: 20px; }
+
+    /* ===== 工具栏 ===== */
+    .toolbar { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-bottom: 16px; }
+    .toolbar input[type="text"], .toolbar select {
+      padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px;
+      font-size: 0.9rem; outline: none; background: #fff;
+    }
+    .toolbar input[type="text"]:focus, .toolbar select:focus { border-color: var(--primary); }
 
     /* ===== 星期筛选 ===== */
     .day-tabs { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 16px; }
@@ -64,7 +72,7 @@
       outline: 1px solid var(--line);
     }
     .color-dot.active { border-color: var(--text); transform: scale(1.1); }
-    .form-actions { margin-top: 16px; display: flex; gap: 10px; }
+    .form-actions { margin-top: 16px; display: flex; gap: 10px; flex-wrap: wrap; }
     .form-tip { color: #d33; font-size: 0.85rem; margin-top: 10px; min-height: 1em; }
 
     /* ===== 课表网格 ===== */
@@ -82,15 +90,26 @@
       font-size: 0.88rem; line-height: 1.4;
     }
     .course .c-title { font-weight: 600; margin-bottom: 3px; }
+    .course .c-tag { display: inline-block; font-size: 0.7rem; background: rgba(255,255,255,0.22); border-radius: 6px; padding: 1px 7px; margin-right: 4px; }
     .course .c-meta { font-size: 0.75rem; opacity: 0.9; }
     .empty-cell { color: #c4c4d0; font-size: 0.8rem; text-align: center; padding: 18px 0; }
+
+    /* ===== 汇总 ===== */
+    .summary {
+      background: var(--card); border-radius: 12px; box-shadow: 0 2px 8px rgba(0,0,0,0.06);
+      padding: 16px 20px; margin-top: 16px;
+    }
+    .summary h3 { font-size: 0.95rem; margin-bottom: 10px; }
+    .summary ul { list-style: none; display: flex; flex-direction: column; gap: 6px; }
+    .summary li { font-size: 0.88rem; color: var(--text); }
+    .summary li .count { color: var(--sub); margin-left: 6px; }
 
     .legend { display: flex; gap: 14px; flex-wrap: wrap; margin-top: 14px; font-size: 0.82rem; color: var(--sub); }
     .legend span { display: inline-flex; align-items: center; gap: 6px; }
     .legend i { width: 12px; height: 12px; border-radius: 4px; display: inline-block; }
 
     @media print {
-      header, .day-tabs, .form-actions, .panel, .legend { display: none !important; }
+      header, .toolbar, .day-tabs, .form-actions, .panel, .legend, .summary { display: none !important; }
       body { background: #fff; }
       .table-scroll { box-shadow: none; }
     }
@@ -101,11 +120,26 @@
     <h1>课程表管理系统</h1>
     <span class="stats" id="stats"></span>
     <div class="spacer"></div>
-    <button class="btn btn-print" onclick="window.print()">打印课表</button>
+    <button class="btn" onclick="exportData()">导出备份</button>
+    <button class="btn" onclick="document.getElementById('importFile').click()">导入恢复</button>
+    <input type="file" id="importFile" accept="application/json" style="display:none;" />
+    <button class="btn btn-danger" onclick="clearAll()">清空全部</button>
+    <button class="btn" onclick="window.print()">打印课表</button>
     <button class="btn btn-primary" onclick="openForm()">添加课程</button>
   </header>
 
   <div class="wrap">
+    <!-- 工具栏：搜索 + 分类筛选 -->
+    <div class="toolbar">
+      <input type="text" id="searchInput" placeholder="搜索课程名称…" oninput="onSearch()" />
+      <select id="categoryFilter" onchange="onCategory()">
+        <option value="0">全部分类</option>
+        <option value="pub">公共课</option>
+        <option value="major">专业课</option>
+        <option value="elec">选修课</option>
+      </select>
+    </div>
+
     <!-- 星期筛选 -->
     <div class="day-tabs" id="dayTabs"></div>
 
@@ -116,6 +150,14 @@
         <div class="field">
           <label for="fTitle">课程名称</label>
           <input type="text" id="fTitle" placeholder="如：高等数学" />
+        </div>
+        <div class="field">
+          <label for="fCategory">课程分类</label>
+          <select id="fCategory">
+            <option value="pub">公共课</option>
+            <option value="major">专业课</option>
+            <option value="elec">选修课</option>
+          </select>
         </div>
         <div class="field">
           <label for="fDay">星期</label>
@@ -164,6 +206,9 @@
       </table>
     </section>
 
+    <!-- 汇总 -->
+    <section class="summary" id="summaryBox"></section>
+
     <div class="legend" id="legend"></div>
   </div>
 
@@ -181,6 +226,7 @@
       { no: 8, time: "16:55-17:40" }
     ];
     const DAYS = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
+    const CATEGORIES = { pub: "公共课", major: "专业课", elec: "选修课" };
     const COLORS = [
       { key: "c1", hex: "#667eea" },
       { key: "c2", hex: "#f5576c" },
@@ -192,13 +238,17 @@
 
     let courses = load();
     let filterDay = 0;          // 0 表示全部
+    let filterCategory = "0";    // 0 表示全部
+    let keyword = "";
     let editingId = null;
     let selectedColor = COLORS[0].key;
 
     function load() {
       try {
         const raw = localStorage.getItem(STORAGE_KEY);
-        return raw ? JSON.parse(raw) : [];
+        const arr = raw ? JSON.parse(raw) : [];
+        // 兼容旧数据：补默认分类
+        return arr.map(c => ({ category: "pub", ...c }));
       } catch (e) { return []; }
     }
     function persist() {
@@ -209,6 +259,17 @@
     function todayNum() {
       const d = new Date().getDay();
       return d === 0 ? 7 : d;
+    }
+
+    // 按当前筛选条件过滤
+    function filtered() {
+      const kw = keyword.trim().toLowerCase();
+      return courses.filter(c => {
+        if (filterDay !== 0 && c.day !== filterDay) return false;
+        if (filterCategory !== "0" && c.category !== filterCategory) return false;
+        if (kw && !c.title.toLowerCase().includes(kw)) return false;
+        return true;
+      });
     }
 
     // ===== 节次下拉 =====
@@ -274,6 +335,7 @@
     function render() {
       const tbody = document.getElementById("tbody");
       tbody.innerHTML = "";
+      const list = filtered();
       SLOTS.forEach(slot => {
         const tr = document.createElement("tr");
         const tdTime = document.createElement("td");
@@ -284,12 +346,13 @@
           const td = document.createElement("td");
           td.className = "cell";
           if (filterDay !== 0 && filterDay !== day) { td.style.display = "none"; }
-          const c = courses.find(x => x.day === day && x.slot === slot.no);
+          const c = list.find(x => x.day === day && x.slot === slot.no);
           if (c) {
             const card = document.createElement("div");
             card.className = "course";
             card.style.background = colorHex(c.color);
             card.innerHTML = `<div class="c-title">${escapeHtml(c.title)}</div>` +
+              `<div><span class="c-tag">${CATEGORIES[c.category] || ""}</span></div>` +
               `<div class="c-meta">${escapeHtml(c.room || "")}${c.teacher ? " · " + escapeHtml(c.teacher) : ""}</div>`;
             card.onclick = () => openForm(c.id);
             td.appendChild(card);
@@ -303,13 +366,38 @@
         });
         tbody.appendChild(tr);
       });
-      renderStats();
+      renderStats(list);
+      renderSummary(list);
       renderLegend();
     }
 
-    function renderStats() {
+    function renderStats(list) {
       const el = document.getElementById("stats");
-      el.textContent = `本周共 ${courses.length} 节课`;
+      el.textContent = `本周共 ${list.length} 节课`;
+    }
+
+    // 按课程汇总节次数
+    function renderSummary(list) {
+      const box = document.getElementById("summaryBox");
+      box.innerHTML = "";
+      if (list.length === 0) {
+        box.innerHTML = "<h3>课程汇总</h3><ul><li>暂无课程</li></ul>";
+        return;
+      }
+      const map = new Map();
+      list.forEach(c => {
+        map.set(c.title, (map.get(c.title) || 0) + 1);
+      });
+      const h3 = document.createElement("h3");
+      h3.textContent = "课程汇总";
+      box.appendChild(h3);
+      const ul = document.createElement("ul");
+      [...map.entries()].forEach(([title, count]) => {
+        const li = document.createElement("li");
+        li.innerHTML = `<span>${escapeHtml(title)}</span><span class="count">× ${count} 节</span>`;
+        ul.appendChild(li);
+      });
+      box.appendChild(ul);
     }
 
     function renderLegend() {
@@ -339,6 +427,7 @@
         document.getElementById("formTitle").textContent = "编辑课程";
         document.getElementById("btnDelete").style.display = "inline-block";
         document.getElementById("fTitle").value = c.title;
+        document.getElementById("fCategory").value = c.category;
         document.getElementById("fDay").value = c.day;
         document.getElementById("fSlot").value = c.slot;
         document.getElementById("fRoom").value = c.room || "";
@@ -352,6 +441,7 @@
         document.getElementById("formTitle").textContent = "添加课程";
         document.getElementById("btnDelete").style.display = "none";
         document.getElementById("fTitle").value = "";
+        document.getElementById("fCategory").value = "pub";
         document.getElementById("fDay").value = "1";
         document.getElementById("fSlot").value = "1";
         document.getElementById("fRoom").value = "";
@@ -382,6 +472,7 @@
 
     function saveCourse() {
       const title = document.getElementById("fTitle").value.trim();
+      const category = document.getElementById("fCategory").value;
       const day = Number(document.getElementById("fDay").value);
       const slot = Number(document.getElementById("fSlot").value);
       const room = document.getElementById("fRoom").value.trim();
@@ -398,15 +489,63 @@
 
       if (editingId) {
         const c = courses.find(x => x.id === editingId);
-        Object.assign(c, { title, day, slot, room, teacher, color: selectedColor });
+        Object.assign(c, { title, category, day, slot, room, teacher, color: selectedColor });
       } else {
         courses.push({
           id: Date.now().toString(),
-          title, day, slot, room, teacher, color: selectedColor
+          title, category, day, slot, room, teacher, color: selectedColor
         });
       }
       persist();
       closeForm();
+      render();
+    }
+
+    // ===== 搜索 / 分类筛选 =====
+    function onSearch() {
+      keyword = document.getElementById("searchInput").value;
+      render();
+    }
+    function onCategory() {
+      filterCategory = document.getElementById("categoryFilter").value;
+      render();
+    }
+
+    // ===== 数据备份 =====
+    function exportData() {
+      const blob = new Blob([JSON.stringify(courses, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "课程表备份.json";
+      a.click();
+      URL.revokeObjectURL(url);
+    }
+
+    document.getElementById("importFile").addEventListener("change", function () {
+      const file = this.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        try {
+          const data = JSON.parse(reader.result);
+          if (!Array.isArray(data)) throw new Error("格式不正确");
+          courses = data.map(c => ({ category: "pub", ...c, day: Number(c.day), slot: Number(c.slot) }));
+          persist();
+          render();
+        } catch (e) {
+          alert("导入失败：备份文件格式不正确");
+        }
+      };
+      reader.readAsText(file);
+      this.value = "";
+    });
+
+    function clearAll() {
+      if (courses.length === 0) { alert("当前没有课程"); return; }
+      if (!confirm(`确定清空全部 ${courses.length} 门课程吗？此操作不可恢复。`)) return;
+      courses = [];
+      persist();
       render();
     }
 
