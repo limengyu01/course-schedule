@@ -48,6 +48,7 @@
       font-size: 0.9rem; outline: none; background: #fff;
     }
     .toolbar input[type="text"]:focus, .toolbar select:focus { border-color: var(--primary); }
+    .toolbar label { font-size: 0.85rem; color: var(--sub); }
 
     /* ===== 星期筛选 ===== */
     .day-tabs { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 16px; }
@@ -61,11 +62,12 @@
     .panel h2 { font-size: 1rem; margin-bottom: 14px; }
     .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 14px; }
     .field label { display: block; font-size: 0.85rem; color: var(--sub); margin-bottom: 6px; }
-    .field input, .field select {
+    .field input, .field select, .field textarea {
       width: 100%; padding: 9px 12px; border: 1px solid var(--line); border-radius: 8px;
-      font-size: 0.95rem; outline: none; background: #fff;
+      font-size: 0.95rem; outline: none; background: #fff; font-family: inherit;
     }
-    .field input:focus, .field select:focus { border-color: var(--primary); }
+    .field textarea { resize: vertical; min-height: 60px; }
+    .field input:focus, .field select:focus, .field textarea:focus { border-color: var(--primary); }
     .color-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
     .color-dot {
       width: 26px; height: 26px; border-radius: 50%; border: 2px solid transparent;
@@ -91,6 +93,7 @@
     }
     .course .c-title { font-weight: 600; margin-bottom: 3px; }
     .course .c-tag { display: inline-block; font-size: 0.7rem; background: rgba(255,255,255,0.22); border-radius: 6px; padding: 1px 7px; margin-right: 4px; }
+    .course .c-note { font-size: 0.75rem; opacity: 0.9; margin-top: 2px; }
     .course .c-meta { font-size: 0.75rem; opacity: 0.9; }
     .empty-cell { color: #c4c4d0; font-size: 0.8rem; text-align: center; padding: 18px 0; }
 
@@ -103,6 +106,8 @@
     .summary ul { list-style: none; display: flex; flex-direction: column; gap: 6px; }
     .summary li { font-size: 0.88rem; color: var(--text); }
     .summary li .count { color: var(--sub); margin-left: 6px; }
+    .cat-stats { display: flex; gap: 16px; flex-wrap: wrap; margin-bottom: 12px; font-size: 0.85rem; color: var(--sub); }
+    .cat-stats b { color: var(--text); }
 
     .legend { display: flex; gap: 14px; flex-wrap: wrap; margin-top: 14px; font-size: 0.82rem; color: var(--sub); }
     .legend span { display: inline-flex; align-items: center; gap: 6px; }
@@ -121,6 +126,7 @@
     <span class="stats" id="stats"></span>
     <div class="spacer"></div>
     <button class="btn" onclick="exportData()">导出备份</button>
+    <button class="btn" onclick="exportCsv()">导出表格(CSV)</button>
     <button class="btn" onclick="document.getElementById('importFile').click()">导入恢复</button>
     <input type="file" id="importFile" accept="application/json" style="display:none;" />
     <button class="btn btn-danger" onclick="clearAll()">清空全部</button>
@@ -129,7 +135,7 @@
   </header>
 
   <div class="wrap">
-    <!-- 工具栏：搜索 + 分类筛选 -->
+    <!-- 工具栏：搜索 + 分类筛选 + 周次 -->
     <div class="toolbar">
       <input type="text" id="searchInput" placeholder="搜索课程名称…" oninput="onSearch()" />
       <select id="categoryFilter" onchange="onCategory()">
@@ -138,6 +144,9 @@
         <option value="major">专业课</option>
         <option value="elec">选修课</option>
       </select>
+      <label>教学周
+        <select id="weekSelect" onchange="onWeek()"></select>
+      </label>
     </div>
 
     <!-- 星期筛选 -->
@@ -157,6 +166,14 @@
             <option value="pub">公共课</option>
             <option value="major">专业课</option>
             <option value="elec">选修课</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="fParity">上课周次</label>
+          <select id="fParity">
+            <option value="all">每周</option>
+            <option value="odd">单周</option>
+            <option value="even">双周</option>
           </select>
         </div>
         <div class="field">
@@ -182,6 +199,10 @@
         <div class="field">
           <label for="fTeacher">授课教师</label>
           <input type="text" id="fTeacher" placeholder="选填" />
+        </div>
+        <div class="field">
+          <label for="fNote">备注</label>
+          <textarea id="fNote" placeholder="选填，如：带教材、交作业"></textarea>
         </div>
         <div class="field">
           <label>课程颜色</label>
@@ -215,6 +236,7 @@
   <script>
     // ===== 基础数据 =====
     const STORAGE_KEY = "course-schedule-v1";
+    const WEEK_KEY = "course-schedule-week";
     const SLOTS = [
       { no: 1, time: "08:00-08:45" },
       { no: 2, time: "08:55-09:40" },
@@ -227,6 +249,7 @@
     ];
     const DAYS = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
     const CATEGORIES = { pub: "公共课", major: "专业课", elec: "选修课" };
+    const PARITY = { all: "每周", odd: "单周", even: "双周" };
     const COLORS = [
       { key: "c1", hex: "#667eea" },
       { key: "c2", hex: "#f5576c" },
@@ -237,9 +260,10 @@
     ];
 
     let courses = load();
-    let filterDay = 0;          // 0 表示全部
-    let filterCategory = "0";    // 0 表示全部
+    let filterDay = 0;
+    let filterCategory = "0";
     let keyword = "";
+    let currentWeek = Number(localStorage.getItem(WEEK_KEY)) || 1;
     let editingId = null;
     let selectedColor = COLORS[0].key;
 
@@ -247,30 +271,49 @@
       try {
         const raw = localStorage.getItem(STORAGE_KEY);
         const arr = raw ? JSON.parse(raw) : [];
-        // 兼容旧数据：补默认分类
-        return arr.map(c => ({ category: "pub", ...c }));
+        return arr.map(c => ({
+          category: "pub", parity: "all", note: "", ...c,
+          day: Number(c.day), slot: Number(c.slot)
+        }));
       } catch (e) { return []; }
     }
     function persist() {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(courses));
     }
 
-    // 今天是星期几（1-7，周日为 7）
     function todayNum() {
       const d = new Date().getDay();
       return d === 0 ? 7 : d;
     }
 
-    // 按当前筛选条件过滤
+    // 当前周次是否匹配单双周
+    function matchParity(c) {
+      if (c.parity === "all") return true;
+      if (c.parity === "odd") return currentWeek % 2 === 1;
+      if (c.parity === "even") return currentWeek % 2 === 0;
+      return true;
+    }
+
     function filtered() {
       const kw = keyword.trim().toLowerCase();
       return courses.filter(c => {
         if (filterDay !== 0 && c.day !== filterDay) return false;
         if (filterCategory !== "0" && c.category !== filterCategory) return false;
         if (kw && !c.title.toLowerCase().includes(kw)) return false;
+        if (!matchParity(c)) return false;
         return true;
       });
     }
+
+    // ===== 周次下拉 =====
+    const weekSelect = document.getElementById("weekSelect");
+    for (let w = 1; w <= 20; w++) {
+      const opt = document.createElement("option");
+      opt.value = w;
+      opt.textContent = `第 ${w} 周`;
+      weekSelect.appendChild(opt);
+    }
+    weekSelect.value = currentWeek;
 
     // ===== 节次下拉 =====
     const slotSelect = document.getElementById("fSlot");
@@ -326,7 +369,6 @@
       });
     }
 
-    // ===== 课表主体 =====
     function colorHex(key) {
       const c = COLORS.find(x => x.key === key);
       return c ? c.hex : COLORS[0].hex;
@@ -351,9 +393,12 @@
             const card = document.createElement("div");
             card.className = "course";
             card.style.background = colorHex(c.color);
-            card.innerHTML = `<div class="c-title">${escapeHtml(c.title)}</div>` +
-              `<div><span class="c-tag">${CATEGORIES[c.category] || ""}</span></div>` +
-              `<div class="c-meta">${escapeHtml(c.room || "")}${c.teacher ? " · " + escapeHtml(c.teacher) : ""}</div>`;
+            let html = `<div class="c-title">${escapeHtml(c.title)}</div>` +
+              `<div><span class="c-tag">${CATEGORIES[c.category] || ""}</span>` +
+              `<span class="c-tag">${PARITY[c.parity] || ""}</span></div>`;
+            if (c.note) html += `<div class="c-note">${escapeHtml(c.note)}</div>`;
+            html += `<div class="c-meta">${escapeHtml(c.room || "")}${c.teacher ? " · " + escapeHtml(c.teacher) : ""}</div>`;
+            card.innerHTML = html;
             card.onclick = () => openForm(c.id);
             td.appendChild(card);
           } else {
@@ -372,25 +417,38 @@
     }
 
     function renderStats(list) {
-      const el = document.getElementById("stats");
-      el.textContent = `本周共 ${list.length} 节课`;
+      const weekCount = courses.filter(matchParity).length;
+      const today = todayNum();
+      const todayCount = courses.filter(c => matchParity(c) && c.day === today).length;
+      document.getElementById("stats").textContent = `第 ${currentWeek} 周 · 本周 ${weekCount} 节 · 今日 ${todayCount} 节`;
     }
 
-    // 按课程汇总节次数
     function renderSummary(list) {
       const box = document.getElementById("summaryBox");
       box.innerHTML = "";
-      if (list.length === 0) {
-        box.innerHTML = "<h3>课程汇总</h3><ul><li>暂无课程</li></ul>";
-        return;
-      }
-      const map = new Map();
-      list.forEach(c => {
-        map.set(c.title, (map.get(c.title) || 0) + 1);
-      });
+      // 分类统计（按全部课程，不受周次/筛选影响）
+      const catCount = { pub: 0, major: 0, elec: 0 };
+      courses.forEach(c => { catCount[c.category] = (catCount[c.category] || 0) + 1; });
+      const catLine = document.createElement("div");
+      catLine.className = "cat-stats";
+      catLine.innerHTML =
+        `<span>公共课 <b>${catCount.pub}</b> 节</span>` +
+        `<span>专业课 <b>${catCount.major}</b> 节</span>` +
+        `<span>选修课 <b>${catCount.elec}</b> 节</span>`;
+      box.appendChild(catLine);
+
       const h3 = document.createElement("h3");
       h3.textContent = "课程汇总";
       box.appendChild(h3);
+
+      if (list.length === 0) {
+        const ul = document.createElement("ul");
+        ul.innerHTML = "<li>当前条件下暂无课程</li>";
+        box.appendChild(ul);
+        return;
+      }
+      const map = new Map();
+      list.forEach(c => map.set(c.title, (map.get(c.title) || 0) + 1));
       const ul = document.createElement("ul");
       [...map.entries()].forEach(([title, count]) => {
         const li = document.createElement("li");
@@ -428,10 +486,12 @@
         document.getElementById("btnDelete").style.display = "inline-block";
         document.getElementById("fTitle").value = c.title;
         document.getElementById("fCategory").value = c.category;
+        document.getElementById("fParity").value = c.parity;
         document.getElementById("fDay").value = c.day;
         document.getElementById("fSlot").value = c.slot;
         document.getElementById("fRoom").value = c.room || "";
         document.getElementById("fTeacher").value = c.teacher || "";
+        document.getElementById("fNote").value = c.note || "";
         selectedColor = c.color;
         colorRow.querySelectorAll(".color-dot").forEach((d, i) => {
           d.classList.toggle("active", COLORS[i].key === c.color);
@@ -442,10 +502,12 @@
         document.getElementById("btnDelete").style.display = "none";
         document.getElementById("fTitle").value = "";
         document.getElementById("fCategory").value = "pub";
+        document.getElementById("fParity").value = "all";
         document.getElementById("fDay").value = "1";
         document.getElementById("fSlot").value = "1";
         document.getElementById("fRoom").value = "";
         document.getElementById("fTeacher").value = "";
+        document.getElementById("fNote").value = "";
         selectedColor = COLORS[0].key;
         colorRow.querySelectorAll(".color-dot").forEach((d, i) => {
           d.classList.toggle("active", COLORS[i].key === selectedColor);
@@ -473,14 +535,15 @@
     function saveCourse() {
       const title = document.getElementById("fTitle").value.trim();
       const category = document.getElementById("fCategory").value;
+      const parity = document.getElementById("fParity").value;
       const day = Number(document.getElementById("fDay").value);
       const slot = Number(document.getElementById("fSlot").value);
       const room = document.getElementById("fRoom").value.trim();
       const teacher = document.getElementById("fTeacher").value.trim();
+      const note = document.getElementById("fNote").value.trim();
       const tip = document.getElementById("formTip");
 
       if (!title) { tip.textContent = "请填写课程名称"; return; }
-      // 冲突检查：同一星期同一节次
       const conflict = courses.find(x => x.day === day && x.slot === slot && x.id !== editingId);
       if (conflict) {
         tip.textContent = `该时段已有课程“${conflict.title}”，请更换星期或节次`;
@@ -489,11 +552,11 @@
 
       if (editingId) {
         const c = courses.find(x => x.id === editingId);
-        Object.assign(c, { title, category, day, slot, room, teacher, color: selectedColor });
+        Object.assign(c, { title, category, parity, day, slot, room, teacher, note, color: selectedColor });
       } else {
         courses.push({
           id: Date.now().toString(),
-          title, category, day, slot, room, teacher, color: selectedColor
+          title, category, parity, day, slot, room, teacher, note, color: selectedColor
         });
       }
       persist();
@@ -501,13 +564,18 @@
       render();
     }
 
-    // ===== 搜索 / 分类筛选 =====
+    // ===== 筛选交互 =====
     function onSearch() {
       keyword = document.getElementById("searchInput").value;
       render();
     }
     function onCategory() {
       filterCategory = document.getElementById("categoryFilter").value;
+      render();
+    }
+    function onWeek() {
+      currentWeek = Number(weekSelect.value);
+      localStorage.setItem(WEEK_KEY, currentWeek);
       render();
     }
 
@@ -522,6 +590,39 @@
       URL.revokeObjectURL(url);
     }
 
+    function csvCell(v) {
+      const s = String(v == null ? "" : v);
+      return '"' + s.replace(/"/g, '""') + '"';
+    }
+
+    function exportCsv() {
+      const header = ["星期", "节次", "时间", "课程名称", "课程分类", "上课周次", "上课地点", "授课教师", "备注"];
+      const rows = [header];
+      const sorted = [...courses].sort((a, b) => a.day - b.day || a.slot - b.slot);
+      sorted.forEach(c => {
+        const slot = SLOTS.find(s => s.no === c.slot);
+        rows.push([
+          DAYS[c.day - 1],
+          `第${c.slot}节`,
+          slot ? slot.time : "",
+          c.title,
+          CATEGORIES[c.category] || "",
+          PARITY[c.parity] || "",
+          c.room || "",
+          c.teacher || "",
+          c.note || ""
+        ].map(csvCell).join(","));
+      });
+      const csv = "\uFEFF" + rows.join("\r\n");
+      const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "课程表.csv";
+      a.click();
+      URL.revokeObjectURL(url);
+    }
+
     document.getElementById("importFile").addEventListener("change", function () {
       const file = this.files[0];
       if (!file) return;
@@ -530,7 +631,10 @@
         try {
           const data = JSON.parse(reader.result);
           if (!Array.isArray(data)) throw new Error("格式不正确");
-          courses = data.map(c => ({ category: "pub", ...c, day: Number(c.day), slot: Number(c.slot) }));
+          courses = data.map(c => ({
+            category: "pub", parity: "all", note: "", ...c,
+            day: Number(c.day), slot: Number(c.slot)
+          }));
           persist();
           render();
         } catch (e) {
@@ -549,19 +653,16 @@
       render();
     }
 
-    // ===== 工具 =====
     function escapeHtml(str) {
       const div = document.createElement("div");
       div.textContent = str || "";
       return div.innerHTML;
     }
 
-    // 回车保存
     document.getElementById("fTitle").addEventListener("keydown", e => {
       if (e.key === "Enter") saveCourse();
     });
 
-    // 初始化
     renderTabs();
     renderHead();
     render();
